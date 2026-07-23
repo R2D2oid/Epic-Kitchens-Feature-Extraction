@@ -35,6 +35,7 @@ import glob
 import numpy as np
 import pandas as pd
 import torch
+from torch.utils.data import Dataset, DataLoader
 from PIL import Image
 
 # ----------------------------------------------------------------------------- #
@@ -106,10 +107,14 @@ def load_clip(frame_dir, indices):
 
 
 def pack_pathways(clip):
-    """SlowFast input: [slow (T/ALPHA frames), fast (T frames)]. clip:(C,T,H,W)."""
+    """SlowFast input: [slow (T/ALPHA frames), fast (T frames)].
+
+    Works for a single clip (C,T,H,W) or a batch (B,C,T,H,W): the time axis is
+    dim -3 in both, so slow/fast packing is identical to the per-clip path."""
     fast = clip
-    slow_idx = torch.linspace(0, clip.shape[1] - 1, clip.shape[1] // ALPHA).long()
-    slow = torch.index_select(clip, 1, slow_idx)
+    t = clip.shape[-3]
+    slow_idx = torch.linspace(0, t - 1, t // ALPHA).long()
+    slow = torch.index_select(clip, -3, slow_idx)
     return [slow, fast]
 
 
@@ -136,45 +141,86 @@ def build_model(device):
 
 
 @torch.no_grad()
-def extract_segment(model, captured, clip, device):
-    inputs = [p.unsqueeze(0).to(device) for p in pack_pathways(clip)]
+def extract_batch(model, captured, clips, device):
+    """clips: (B,C,T,H,W) -> (B, FEAT_DIM) float32.
+
+    The model is in eval() mode, so BatchNorm uses fixed running stats: each
+    sample's feature is independent of batch size/composition, i.e. identical
+    (up to float rounding) to the batch-1 path."""
+    inputs = [p.to(device, non_blocking=True) for p in pack_pathways(clips)]
     model(inputs)
-    # ResNetBasicHead feeds proj a tensor shaped (B,1,1,1,2304); flatten to (2304,)
-    feat = captured["feat"].reshape(1, -1)
+    # ResNetBasicHead feeds proj a tensor shaped (B,1,1,1,2304); flatten to (B,2304)
+    feat = captured["feat"].reshape(clips.shape[0], -1)
     assert feat.shape[1] == FEAT_DIM, f"unexpected feat dim {feat.shape}"
-    return feat[0].float().cpu().numpy()
+    return feat.float().cpu().numpy()
+
+
+class SegmentClips(Dataset):
+    """One preprocessed clip per MM-SADA segment, for a (domain, split).
+
+    Moves the expensive per-segment CPU work — frame sampling + JPEG decode +
+    resize/crop/normalize — into DataLoader workers so decode runs in parallel.
+    Uses the same calls as the serial path (sample_indices + load_clip), so the
+    deterministic val-style sampling and transforms are unchanged; only decode is
+    parallelized. Videos with no staged frames are skipped (their segments
+    dropped), matching the original behavior.
+    """
+    def __init__(self, df, frames_dir):
+        self.frames_dir = frames_dir
+        self.items = []   # (video_id, start_frame, stop_frame, verb_class, uid)
+        for video_id, g in df.groupby("video_id"):
+            if not _has_frames(os.path.join(frames_dir, video_id)):
+                print(f"  [skip] no staged frames for {video_id} "
+                      f"({len(g)} segments lost) — run untar_frames.sh first", flush=True)
+                continue
+            for _, row in g.iterrows():
+                self.items.append((video_id, int(row["start_frame"]),
+                                   int(row["stop_frame"]), int(row["verb_class"]),
+                                   int(row["uid"])))
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, i):
+        video_id, start_frame, stop_frame, verb, uid = self.items[i]
+        idx = sample_indices(start_frame, stop_frame)
+        clip = load_clip(os.path.join(self.frames_dir, video_id), idx)  # (C,T,H,W)
+        return clip, verb, uid, video_id
 
 
 def process_domain_split(domain, split, splits_dir, frames_dir, out_dir,
-                         model, captured, device):
+                         model, captured, device, batch_size, num_workers):
     pkl = os.path.join(splits_dir, f"{domain}_{split}.pkl")
     df = pd.read_pickle(pkl)
+    ds = SegmentClips(df, frames_dir)
+    # shuffle=False keeps feat[i] aligned with verb[i]/uid[i]/video_id[i]; workers
+    # decode ahead so the GPU forward is never waiting on JPEGs (default collate
+    # stacks the equal-shape clips into (B,C,T,H,W) and lists the video_id strings).
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=False,
+                        num_workers=num_workers, pin_memory=(device == "cuda"),
+                        drop_last=False)
+
     feats, verbs, uids, vids = [], [], [], []
+    n_batches = len(loader)
+    for b, (clips, verb_b, uid_b, vid_b) in enumerate(loader):
+        feats.append(extract_batch(model, captured, clips, device))
+        verbs.extend(verb_b.tolist())
+        uids.extend(uid_b.tolist())
+        vids.extend(list(vid_b))
+        if b % 25 == 0 or b == n_batches - 1:
+            total = sum(f.shape[0] for f in feats)
+            print(f"  batch {b + 1}/{n_batches}  (running total {total} segments)",
+                  flush=True)
 
-    for video_id, g in df.groupby("video_id"):
-        # frames pre-staged by untar_frames.slurm at <frames_dir>/<video_id>/
-        frame_dir = os.path.join(frames_dir, video_id)
-        if not _has_frames(frame_dir):
-            print(f"  [skip] no staged frames at {frame_dir} "
-                  f"({len(g)} segments lost) — run untar_frames.slurm first", flush=True)
-            continue
-        for _, row in g.iterrows():
-            idx = sample_indices(row["start_frame"], row["stop_frame"])
-            clip = load_clip(frame_dir, idx)
-            feats.append(extract_segment(model, captured, clip, device))
-            verbs.append(int(row["verb_class"]))
-            uids.append(int(row["uid"]))
-            vids.append(video_id)
-        print(f"  {video_id}: {len(g)} segments done (running total {len(feats)})",
-              flush=True)
-
+    feat = (np.concatenate(feats, axis=0) if feats
+            else np.zeros((0, FEAT_DIM), dtype=np.float32))
     out = os.path.join(out_dir, f"feat_{domain}_{split}.npz")
     np.savez(out,
-             feat=np.asarray(feats, dtype=np.float32),
+             feat=feat.astype(np.float32, copy=False),
              verb=np.asarray(verbs, dtype=np.int64),
              uid=np.asarray(uids, dtype=np.int64),
              video_id=np.asarray(vids))
-    print(f"[saved] {out}  feat={np.asarray(feats).shape}", flush=True)
+    print(f"[saved] {out}  feat={feat.shape}", flush=True)
 
 
 def _has_frames(frame_dir):
@@ -194,18 +240,25 @@ def main():
                     default="/home/zahrav/scratch/epic_slowfast_features")
     ap.add_argument("--domains", nargs="+", default=["D1", "D2", "D3"])
     ap.add_argument("--splits", nargs="+", default=["train", "test"])
+    ap.add_argument("--batch_size", type=int, default=2,
+                    help="GPU forward batch; default sized for the 5GB MIG slice")
+    ap.add_argument("--num_workers", type=int,
+                    default=int(os.environ.get("SLURM_CPUS_PER_TASK", 4)),
+                    help="parallel JPEG-decode workers (defaults to SLURM_CPUS_PER_TASK)")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"device={device}", flush=True)
+    print(f"device={device}  batch_size={args.batch_size}  "
+          f"num_workers={args.num_workers}", flush=True)
     model, captured = build_model(device)
 
     for domain in args.domains:
         for split in args.splits:
             print(f"=== {domain} {split} ===", flush=True)
             process_domain_split(domain, split, args.splits_dir, args.frames_dir,
-                                 args.out_dir, model, captured, device)
+                                 args.out_dir, model, captured, device,
+                                 args.batch_size, args.num_workers)
 
 
 if __name__ == "__main__":

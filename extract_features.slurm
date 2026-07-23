@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=epic_slowfast
 #SBATCH --gres=gpu:a100_1g.5gb:1   # smallest MIG slice (5GB) — job uses <2GB
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=4G
-#SBATCH --time=01:00:00
-#SBATCH --output=%x-%j.out
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=8G
+#SBATCH --time=04:00:00        # was 1h — job 64129073 timed out mid-D1. D1 is the throughput
+#SBATCH --output=%x-%j.out     #   probe: size D2/D3 walltime from D1's measured runtime.
 # EPIC-Kitchens MM-SADA SlowFast RGB feature extraction, ONE domain per job.
 #
 #   sbatch extract_features.slurm D1        # domain is a positional arg
@@ -13,6 +13,11 @@
 # here, so the GPU is never held idle on I/O. Uses the prebuilt venv at
 # $HOME/scratch/envs/epic_extract (torch+pytorchvideo from the CC wheelhouse);
 # pretrained weights are already cached in ~/.cache/torch, so no internet needed.
+#
+# NOTE: extract_features.py parallelizes JPEG decode via a DataLoader with
+# num_workers = SLURM_CPUS_PER_TASK (batch sized for the 5GB MIG slice). Add decode
+# workers by raising cpus-per-task; for more GPU throughput raise the GPU slice and
+# pass a larger --batch_size.
 
 set -euo pipefail
 module load StdEnv/2023 python/3.11.5 cuda/12.2 2>/dev/null || true

@@ -240,7 +240,7 @@ def main():
                     default="/home/zahrav/scratch/epic_slowfast_features")
     ap.add_argument("--domains", nargs="+", default=["D1", "D2", "D3"])
     ap.add_argument("--splits", nargs="+", default=["train", "test"])
-    ap.add_argument("--batch_size", type=int, default=2,
+    ap.add_argument("--batch_size", type=int, default=16,
                     help="GPU forward batch; default sized for the 5GB MIG slice")
     ap.add_argument("--num_workers", type=int,
                     default=int(os.environ.get("SLURM_CPUS_PER_TASK", 4)),

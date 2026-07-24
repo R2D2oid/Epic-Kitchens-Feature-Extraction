@@ -1,32 +1,34 @@
 #!/usr/bin/env python
 """
-make_epic_betons.py — pack SlowFast feature dumps into FFCV .beton files for the
-EPIC-Kitchens MM-SADA DG benchmark, in the same shape classify.py expects.
+make_epic_betons.py — pack SlowFast feature dumps into FFCV .beton files for
+the EPIC-Kitchens MM-SADA DG benchmark.
 
-Runs in the ffcv/classify environment (no GPU, no video deps). Reads the
-feat_{Dx}_{split}.npz dumps from extract_features.py and writes, per domain:
+Reads feat_{Dx}_{split}_{variant}.npz files from extract_features.py and writes
+one .beton per file, named to match the NPZ suffix:
 
-    {D1,D2,D3}_train.beton   (full MM-SADA train split)
-    {D1,D2,D3}_test.beton    (the MM-SADA test split)
+    feat_D1_train_3clip.npz  ->  D1_train_3clip.beton   feat shape (3, 2304)
+    feat_D1_train_1clip.npz  ->  D1_train_1clip.beton   feat shape (2304,)
 
-Fields (read by load_features in classify.py):
-    feat  : NDArrayField (2304,) float32   — flat SlowFast RGB embedding
-            NB: a single vector per segment, NOT a (25,1024) sequence like
-            ARGO1M. load_features flattens anyway, so this is fine.
-    label : NDArrayField (2,) int32        — [domain_idx, verb_class]
-    uid   : NDArrayField (1,) int32        — EPIC segment uid (bookkeeping)
+The beton feat field shape is auto-detected from the NPZ:
+    (N, 2304)       -> NDArrayField(shape=(2304,))        flat/1clip
+    (N, K, 2304)    -> NDArrayField(shape=(K, 2304))      multi-clip (K=3 for 3clip)
+
+Fields written per beton:
+    feat  : NDArrayField float32   — SlowFast embedding, shape as above
+    label : NDArrayField (2,) int32 — [domain_idx, verb_class]
+    uid   : NDArrayField (1,) int32 — EPIC segment uid
 
 label layout -> classify.py DATASETS['epic']: domain_col=0, class_col=1.
 """
 import argparse
 import os
+import glob
 
 import numpy as np
 from ffcv.fields import NDArrayField
 from ffcv.writer import DatasetWriter
 
 DOMAIN_IDX = {"D1": 0, "D2": 1, "D3": 2}
-FEAT_DIM = 2304
 
 
 class _Source:
@@ -44,16 +46,26 @@ class _Source:
 def _write(out_path, feat, verb, uid, domain_idx):
     n = len(feat)
     label = np.stack([np.full(n, domain_idx, np.int32),
-                      verb.astype(np.int32)], axis=1)            # (N,2)
-    uid_col = uid.astype(np.int32).reshape(n, 1)                 # (N,1)
+                      verb.astype(np.int32)], axis=1)   # (N, 2)
+    uid_col = uid.astype(np.int32).reshape(n, 1)        # (N, 1)
     src = _Source(np.ascontiguousarray(feat, np.float32), label, uid_col)
+
+    # auto-detect feat field shape from NPZ array dimensions
+    feat_shape = feat.shape[1:]   # drop N: (2304,) or (K, 2304)
     writer = DatasetWriter(out_path, {
-        "feat":  NDArrayField(shape=(FEAT_DIM,), dtype=np.dtype("float32")),
+        "feat":  NDArrayField(shape=feat_shape,  dtype=np.dtype("float32")),
         "label": NDArrayField(shape=(2,),        dtype=np.dtype("int32")),
         "uid":   NDArrayField(shape=(1,),        dtype=np.dtype("int32")),
     }, num_workers=4)
     writer.from_indexed_dataset(src)
-    print(f"[saved] {out_path}  N={n}", flush=True)
+    print(f"[saved] {out_path}  N={n}  feat_shape={feat_shape}", flush=True)
+
+
+def _npz_to_beton_name(npz_path):
+    """feat_D1_train_3clip.npz -> D1_train_3clip.beton"""
+    base = os.path.basename(npz_path)           # feat_D1_train_3clip.npz
+    stem = base[len("feat_"):]                  # D1_train_3clip.npz
+    return stem.replace(".npz", ".beton")       # D1_train_3clip.beton
 
 
 def main():
@@ -62,22 +74,25 @@ def main():
                     default="/home/zahrav/scratch/epic_slowfast_features")
     ap.add_argument("--out_dir",
                     default="/home/zahrav/projects/def-jjclark/zahrav/datasets/Epic-Kitchens/ffcv")
+    ap.add_argument("--variants", nargs="+", default=["3clip"],
+                    help="suffixes to process, e.g. '3clip' or '1clip 3clip'")
     ap.add_argument("--domains", nargs="+", default=["D1", "D2", "D3"])
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
 
     for d in args.domains:
         didx = DOMAIN_IDX[d]
-
-        # ---- train (full MM-SADA train split, no carve-out) ----
-        tr = np.load(os.path.join(args.feat_dir, f"feat_{d}_train.npz"))
-        _write(os.path.join(args.out_dir, f"{d}_train.beton"),
-               tr["feat"], tr["verb"], tr["uid"], didx)
-
-        # ---- test (MM-SADA test split) ----
-        te = np.load(os.path.join(args.feat_dir, f"feat_{d}_test.npz"))
-        _write(os.path.join(args.out_dir, f"{d}_test.beton"),
-               te["feat"], te["verb"], te["uid"], didx)
+        for split in ("train", "test"):
+            for variant in args.variants:
+                npz_path = os.path.join(args.feat_dir,
+                                        f"feat_{d}_{split}_{variant}.npz")
+                if not os.path.exists(npz_path):
+                    print(f"[skip] not found: {npz_path}", flush=True)
+                    continue
+                data = np.load(npz_path)
+                beton_name = _npz_to_beton_name(npz_path)
+                _write(os.path.join(args.out_dir, beton_name),
+                       data["feat"], data["verb"], data["uid"], didx)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ source /lustre06/project/6024765/zahrav/repos/ARGO1M-What-can-a-cook/code/ENV/bi
 python /home/zahrav/projects/def-jjclark/zahrav/datasets/Epic-Kitchens/make_epic_betons.py \
     --feat_dir /home/zahrav/scratch/epic_slowfast_features \
     --out_dir  /home/zahrav/projects/def-jjclark/zahrav/datasets/Epic-Kitchens/ffcv \
-    --domains D1 D2 D3
+    --domains D1 D2 D3 \
+    --variants 3clip
 
 echo "Beton creation done."

@@ -23,12 +23,15 @@ set -euo pipefail
 module load StdEnv/2023 python/3.11.5 cuda/12.2 2>/dev/null || true
 source "$HOME/scratch/envs/epic_extract/bin/activate"
 
-DOM="${1:-D1 D2 D3}"   # positional: domain(s) to extract, e.g. `sbatch extract_features.slurm D1`
+DOM="${1:-D1 D2 D3}"   # positional arg; extra args forwarded to python
+                       #   sbatch extract_features.slurm D2 --splits test
+                       #   sbatch extract_features.slurm D2 --splits train
 cd "$HOME/projects/def-jjclark/zahrav/datasets/Epic-Kitchens"
 python extract_features.py \
     --splits_dir "$HOME/scratch/MM-SADA_Domain_Adaptation_Splits" \
     --frames_dir "$HOME/scratch/EPICKITCHENS_frames" \
     --out_dir    "$HOME/scratch/epic_slowfast_features" \
-    --domains    $DOM
+    --domains    $DOM \
+    "${@:2}"
 
 echo "Extraction done for: $DOM"

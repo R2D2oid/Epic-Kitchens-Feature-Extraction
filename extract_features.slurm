@@ -1,8 +1,8 @@
 #!/bin/bash
 #SBATCH --job-name=epic_slowfast
-#SBATCH --gres=gpu:a100_1g.5gb:1   # smallest MIG slice (5GB) — job uses <2GB
+#SBATCH --gres=gpu:a100_2g.10gb:1  # 10GB MIG slice — OOM-safe even with contention
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=8G
+#SBATCH --mem=16G
 #SBATCH --time=04:00:00        # was 1h — job 64129073 timed out mid-D1. D1 is the throughput
 #SBATCH --output=%x-%j.out     #   probe: size D2/D3 walltime from D1's measured runtime.
 # EPIC-Kitchens MM-SADA SlowFast RGB feature extraction, ONE domain per job.

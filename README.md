@@ -88,8 +88,31 @@ Each `.beton` file has three fields per sample:
 | Field | Type | Shape | Description |
 |-------|------|-------|-------------|
 | `feat` | float32 | `(3, 2304)` / `(2304,)` | SlowFast pooled embedding — 3 clips × 2304-d for 3-clip; flat 2304-d for 1-clip |
-| `label` | int32 | `(2,)` | `[domain_idx, verb_class]` — domain_idx: D1=0, D2=1, D3=2; verb_class: 0–7 |
+| `label` | int32 | `(2,)` | `[domain_idx, verb_class]` — see mappings below |
 | `uid` | int32 | `(1,)` | EPIC-Kitchens segment UID, unique across all splits |
+
+### Label mappings
+
+**domain_idx** (label\[:, 0\]):
+
+| Index | Domain | Participant |
+|-------|--------|-------------|
+| 0 | D1 | P08 |
+| 1 | D2 | P01 |
+| 2 | D3 | P22 |
+
+**verb_class** (label\[:, 1\]), range 0–7. Multiple narration verbs map to each class:
+
+| Index | Class | Example narration verbs |
+|-------|-------|------------------------|
+| 0 | get/take | get, take, get-in |
+| 1 | put/place | put, place, put-back, put-away, replace |
+| 2 | open | open |
+| 3 | close | close, close-off |
+| 4 | wash/clean | wash, wipe, clean, rinse, sponge |
+| 5 | cut/chop | cut, chop, halve, stem, chop-off |
+| 6 | mix/stir | mix, stir, mix-in, stir-in |
+| 7 | pour | pour, pour-in |
 
 ### Usage
 

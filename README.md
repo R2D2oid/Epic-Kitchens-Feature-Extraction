@@ -1,99 +1,94 @@
-# EPIC-Kitchens — MM-SADA DG feature prep
+# EPIC-Kitchens — MM-SADA SlowFast Feature Pipeline
 
-SlowFast RGB feature extraction for the **MM-SADA** domain-generalization
-benchmark (the standard EPIC DG setup used by SimMMDG, MOOSA, etc.). Produces
-FFCV betons for the accuracy-on-the-line / leave-one-domain-out `classify.py`
-pipeline.
+SlowFast-R101 RGB feature extraction for the MM-SADA domain-generalization
+benchmark (D1/D2/D3). Produces `.npz` feature dumps and FFCV `.beton` files
+for downstream classification.
 
-## Setup
+---
 
-| Domain | Kitchen | train | test |
-|--------|---------|------:|-----:|
-| D1     | P08     | 1543  | 435  |
-| D2     | P01     | 2495  | 750  |
-| D3     | P22     | 3897  | 974  |
+## Domain layout
 
-- **8 verb classes** (`verb_class` 0–7): take, put, open, close, wash, cut, mix, pour.
-- **RGB only** (audio/flow left out so they aren't a hidden confound).
+| Domain | Participant | Train | Test |
+|--------|-------------|------:|-----:|
+| D1     | P08         | 1,543 | 435  |
+| D2     | P01         | 2,495 | 750  |
+| D3     | P22         | 3,897 | 974  |
 
-## Feature extraction
+8 verb classes (take, put, open, close, wash, cut, mix, pour). RGB only.
 
-**SlowFast-R50, Kinetics-400 pretrained** (`pytorchvideo` checkpoint). Per action
-segment:
+---
 
-1. Deterministic **32-frame clip**, interval 2, centered on the segment.
-2. Resize short-side **256** → center-crop **224**; K400 norm (mean .45, std .225).
-3. Pack slow/fast pathways (ALPHA=4: slow=8 frames, fast=32).
-4. Forward pass; grab the **2304-d pooled embedding** (2048 slow + 256 fast) that
-   feeds the classifier head, via a hook on `blocks[-1].proj`.
+## Pipeline
 
-One 2304-d vector per segment. Sampling is val-style (deterministic, no aug) for
-**all** splits, so frozen features carry no train-time randomness.
-
-> **Comparability:** same feature *family* as SimMMDG/MOOSA (K400 SlowFast RGB,
-> MM-SADA splits, 8 verbs) but not bit-identical — they use a patched `mmaction2`
-> R101 (needs `mmcv`, won't build vs torch 2.12); we use the clean `pytorchvideo`
-> R50. Fine for a third OOD-predictor testbed; swap the checkpoint if exact
-> SimMMDG accuracy reproduction is ever needed.
-
-## Pipeline — run order
-
-Untar (CPU/IO), extract (GPU), pack (CPU) are kept **separate** so the GPU never
-sits idle unpacking tarballs (that burns fairshare / tanks cluster priority).
-Run **one domain at a time** to stay under scratch's 1M-file inode cap.
-
-### Step 0 — build the GPU venv (once, login node)
-```bash
-bash setup_env.sh        # fresh venv from the wheelhouse: torch, pytorchvideo, pandas, ...
+```
+~/scratch/EPICKITCHENS/P##/rgb_frames/P##_##.tar   (raw tarballs, via Globus)
+        │
+        │  untar_split.slurm
+        ▼
+~/scratch/EPICKITCHENS_frames/{video_id}/frame_*.jpg   (staged frames, temp)
+        │
+        │  extract_features.slurm  →  extract_features.py
+        ▼
+~/scratch/epic_slowfast_features/feat_{Dx}_{split}_3clip.npz   (durable)
+        │
+        │  make_epic_betons.slurm  →  make_epic_betons.py
+        ▼
+./ffcv/{Dx}_{split}_3clip.beton        (3-clip, current)
+./ffcv_1clip/{Dx}_{split}_1clip.beton  (1-clip, legacy)
 ```
 
-### Step 1 — per domain (repeat for D1/P08, then D3/P22, then D2/P01)
-`(D1,P08)` `(D2,P01)` `(D3,P22)`. Do **P01 alone** — ~1M frames, near the inode cap.
+**Inode constraint:** `~/scratch` hard limit is 1M inodes. P01 alone is ~780k
+frames. Stage and extract each split, then clean up before staging the next.
+
+---
+
+## Scripts
+
+| Script | Where | Input → Output |
+|--------|-------|----------------|
+| `setup_env.sh` | login node, once | — builds `~/scratch/envs/epic_extract/` |
+| `untar_split.slurm` | SLURM CPU | `P##_##.tar` → `EPICKITCHENS_frames/{video_id}/` |
+| `extract_features.slurm` / `.py` | SLURM GPU | staged frames + MM-SADA split `.pkl` → `feat_{Dx}_{split}_3clip.npz` |
+| `cleanup_p{01,08,22}_frames.sh` | SLURM | removes staged frames to free inodes |
+| `make_epic_betons.slurm` / `.py` | SLURM CPU | `.npz` → `./ffcv/*.beton` |
+| `continue_3clip.sh` | login node | detects what's done, submits only missing jobs with correct dependencies |
+
+**To run or resume everything:**
 ```bash
-bash untar_frames.sh "" "" P08      # login node : tarballs -> ~/scratch/EPICKITCHENS_frames/<video_id>/
-sbatch extract_features.slurm D1    # GPU job    : frames   -> ~/scratch/epic_slowfast_features/feat_D1_{train,test}.npz
-rm -rf ~/scratch/EPICKITCHENS_frames/P08_*   # login node : free inodes once D1's .npz exist
+bash continue_3clip.sh
 ```
 
-### Step 2 — pack all domains into betons (once at the end, ffcv env)
-```bash
-python make_epic_betons.py          # .npz -> ./ffcv/{D1,D2,D3}_{train,val,test}.beton
-```
+---
 
-The `.npz` dumps are the durable hand-off (tiny — vectors, not images), so frames
-can be deleted after each domain and betons are built once at the end.
+## Feature details
 
-`val` = 15% carved deterministically from each MM-SADA train split; `test` = the
-MM-SADA test split.
+- **Backbone:** SlowFast-R101 8×8, Kinetics-400 pretrained (`pytorchvideo`)
+- **Feature dim:** 2304-d (2048 slow + 256 fast), hooked before the classifier head
+- **Clips per segment:** 3, sampled at `linspace(start_frame, stop_frame, 3)` centers
+- **Clip:** 32 frames, stride 2 (spans 64 raw frames); resize short-side 256 → center-crop 224; K400 norm
+- **No augmentation** — val-style deterministic sampling for all splits
 
-## Outputs / scripts
+Matches ARGO1M's `n_action_subsample=3` / `SLOWFAST_8x8_R101.pyth` convention.
 
-| File | Where it runs | Does |
-|------|---------------|------|
-| `untar_frames.sh`     | login node | untar P##_##.tar → per-video frame dirs |
-| `extract_features.py` / `.slurm` | GPU job | frames → `feat_{Dx}_{split}.npz` |
-| `make_epic_betons.py` | login node, ffcv env | `.npz` → `./ffcv/*.beton` |
+---
 
-Beton fields (read by `load_features` in `classify.py`):
-`feat` NDArray(2304,) float32, `label` NDArray(2,) int32 = `[domain_idx, verb_class]`,
-`uid` NDArray(1,) int32. → `DATASETS['epic']`: `domain_col=0`, `class_col=1`.
+## Output format
 
-```bash
-python classify.py --dataset epic --classifier svm --holdout D1
-```
+| Variant | `.npz` feat shape | `.beton` location | `.beton` feat shape |
+|---------|-------------------|-------------------|---------------------|
+| 3-clip (current) | `(N, 3, 2304) float32` | `./ffcv/` | `(3, 2304)` |
+| 1-clip (legacy)  | `(N, 2304) float32`    | `./ffcv_1clip/` | `(2304,)` |
+
+Both `.npz` files live at `~/scratch/epic_slowfast_features/`.
+Both `.beton` formats share the same non-feat fields:
+`label NDArray(2,) int32 = [domain_idx, verb_class]`, `uid NDArray(1,) int32`
+
+---
 
 ## Data sources
 
-- **RGB frames**: `~/scratch/EPICKITCHENS/P##/rgb_frames/P##_##.tar` (`frame_{:010}.jpg`), via Globus.
-- **MM-SADA splits**: vendored in `./mm_sada_splits/` (per-segment labels + frame
-  ranges; see its README). Upstream: https://github.com/jonmun/MM-SADA_Domain_Adaptation_Splits
-- **SlowFast K400 checkpoint**: `pytorchvideo` `slowfast_r50(pretrained=True)`.
-- **EPIC-100 annotations**: `./epic-kitchens-100-annotations/` — https://github.com/epic-kitchens/epic-kitchens-100-annotations
+- **RGB frames:** `~/scratch/EPICKITCHENS/P##/rgb_frames/*.tar` (Globus)
+- **MM-SADA splits:** `~/scratch/MM-SADA_Domain_Adaptation_Splits/` — [jonmun/MM-SADA_Domain_Adaptation_Splits](https://github.com/jonmun/MM-SADA_Domain_Adaptation_Splits)
+- **EPIC-100 annotations:** `./epic-kitchens-100-annotations/`
 
-## Citations
-
-- **EPIC-Kitchens-100** — Damen et al., IJCV 2022.
-- **MM-SADA** — Munro & Damen, CVPR 2020 (defines D1/D2/D3).
-- **SlowFast** — Feichtenhofer et al., ICCV 2019.
-- **PyTorchVideo** — Fan et al., ACM MM 2021.
-- **SimMMDG** — Dong et al., NeurIPS 2023 (setup we mirror).
+See `recipe.md` for full re-extraction instructions and known pitfalls.

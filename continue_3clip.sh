@@ -107,7 +107,7 @@ fi
 # ── D2 train ─────────────────────────────────────────────────────────────────
 if ! $D2TR_DONE; then
     if ! $P01TR_STAGED; then
-        J=$(sbatch --parsable $(DEP) --time=02:00:00 \
+        J=$(sbatch --parsable $(DEP) --time=03:00:00 \
             "$EK/untar_split.slurm" P01 $P01_TRAIN)
         echo "Untar P01 train    : $J"; PREV_JOB="$J"
     fi

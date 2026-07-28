@@ -22,9 +22,9 @@ Re-run this from scratch at any time. All paths are on the Narval cluster
 
 | Domain | Participant | Train videos | Test videos |
 |--------|-------------|-------------|------------|
-| D1 | P08 | P08_01–28 (all) | (same split) |
+| D1 | P08 | P08_01–08, P08_11–13, P08_18–28 | P08_09, P08_10, P08_14–17 |
 | D2 | P01 | P01_01–10, P01_16–19 | P01_11–15 |
-| D3 | P22 | P22_05–17 | (same split) |
+| D3 | P22 | P22_05–17 | P22_01–04 |
 
 ---
 
@@ -53,14 +53,15 @@ Check progress with `squeue -u $USER`.
 
 ## Manual step-by-step (if re-running from scratch)
 
-### D3 train (P22)
+### D3 train + test (P22)
 
 ```bash
 EK=~/projects/def-jjclark/zahrav/datasets/Epic-Kitchens
 J1=$(sbatch --parsable --time=02:00:00 $EK/untar_split.slurm P22 \
+      P22_01 P22_02 P22_03 P22_04 \
       P22_05 P22_06 P22_07 P22_08 P22_09 P22_10 P22_11 P22_12 P22_13 P22_14 P22_15 P22_16 P22_17)
 J2=$(sbatch --parsable --dependency=afterok:$J1 --time=06:00:00 \
-      $EK/extract_features.slurm D3 --splits train)
+      $EK/extract_features.slurm D3 --splits train test)
 J3=$(sbatch --parsable --dependency=afterok:$J2 $EK/cleanup_p22_frames.sh)
 ```
 

@@ -80,8 +80,42 @@ Matches ARGO1M's `n_action_subsample=3` / `SLOWFAST_8x8_R101.pyth` convention.
 | 1-clip (legacy)  | `(N, 2304) float32`    | `./ffcv_1clip/` | `(2304,)` |
 
 Both `.npz` files live at `~/scratch/epic_slowfast_features/`.
-Both `.beton` formats share the same non-feat fields:
-`label NDArray(2,) int32 = [domain_idx, verb_class]`, `uid NDArray(1,) int32`
+
+### Beton field schema
+
+Each `.beton` file has three fields per sample:
+
+| Field | Type | Shape | Description |
+|-------|------|-------|-------------|
+| `feat` | float32 | `(3, 2304)` / `(2304,)` | SlowFast pooled embedding — 3 clips × 2304-d for 3-clip; flat 2304-d for 1-clip |
+| `label` | int32 | `(2,)` | `[domain_idx, verb_class]` — domain_idx: D1=0, D2=1, D3=2; verb_class: 0–7 |
+| `uid` | int32 | `(1,)` | EPIC-Kitchens segment UID, unique across all splits |
+
+### Usage
+
+```python
+from ffcv.loader import Loader, OrderOption
+from ffcv.transforms import ToTensor
+from ffcv.fields.decoders import NDArrayDecoder
+
+loader = Loader(
+    'ffcv/D1_train_3clip.beton',
+    batch_size=64,
+    num_workers=4,
+    order=OrderOption.SEQUENTIAL,
+    pipelines={
+        'feat':  [NDArrayDecoder(), ToTensor()],
+        'label': [NDArrayDecoder(), ToTensor()],
+        'uid':   [NDArrayDecoder(), ToTensor()],
+    }
+)
+
+for feat, label, uid in loader:
+    # feat:  (B, 3, 2304) float32
+    # label: (B, 2)       int32  — label[:, 0] = domain_idx, label[:, 1] = verb_class
+    # uid:   (B, 1)       int32
+    pass
+```
 
 ---
 
